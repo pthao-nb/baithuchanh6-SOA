@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hệ thống bán hàng</title>
+<style>
+  body { margin:0; font:15px/1.5 system-ui,Segoe UI,sans-serif; background:#f5f6f8; color:#1d2330; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 20px; background:#fff; border-bottom:1px solid #e5e7eb; }
+  h1 { font-size:18px; margin:0; } h2 { font-size:16px; margin:0 0 10px; }
+  main { max-width:1000px; margin:0 auto; padding:16px; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:10px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:2fr 1fr; gap:16px; }
+  @media (max-width:800px) { .grid { grid-template-columns:1fr; } }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid #d1d5db; background:#fff; cursor:pointer; }
+  button.pri { background:#2563eb; color:#fff; border-color:#2563eb; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  input { font:inherit; padding:6px 10px; border:1px solid #d1d5db; border-radius:6px; width:100%; box-sizing:border-box; }
+  input.q { width:70px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid #e5e7eb; }
+  th { color:#6b7280; font-size:13px; } .n { text-align:right; }
+  .muted { color:#6b7280; font-size:13px; } .hide { display:none; }
+  .msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; }
+  .ok { background:#dcfce7; color:#14532d; } .bad { background:#fee2e2; color:#7f1d1d; }
+  .total { font-size:18px; font-weight:700; }
+    nav { display:flex; gap:8px; margin-bottom:16px; }
+  nav button.active { background:#2563eb; color:#fff; border-color:#2563eb; }
+  .tag { padding:2px 8px; border-radius:99px; font-size:12px; border:1px solid #d1d5db; }
+  .tag.completed { color:#15803d; border-color:#15803d; }
+  .tag.cancelled { color:#b91c1c; border-color:#b91c1c; }
+  .wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header><h1>🛒 Hệ thống bán hàng</h1><div id="who"></div></header>
+<main>
+  <section id="login" class="card" style="max-width:340px;margin:40px auto">
+    <h2>Đăng nhập</h2>
+    <div id="loginMsg"></div>
+    <p><input id="u" placeholder="Tên đăng nhập" value="admin"></p>
+    <p><input id="p" type="password" placeholder="Mật khẩu"></p>
+    <button class="pri" onclick="login()">Đăng nhập</button>
+  </section>
+
+    <div id="app" class="hide">
+    <nav>
+      <button data-tab="shop" class="active" onclick="showTab('shop')">1. Mua hàng</button>
+      <button data-tab="orders" onclick="showTab('orders')">2. Đơn hàng</button>
+      <button data-tab="reports" onclick="showTab('reports')">3. Thống kê</button>
+    </nav>
+    <div id="msg"></div>
+
+    <div id="tab-shop" class="grid">
+      <div class="card">
+        <h2>Sản phẩm</h2>
+        <table id="products"></table>
+      </div>
+      <div class="card">
+        <h2>Giỏ hàng</h2>
+        <div id="cart" class="muted">Chưa có sản phẩm</div>
+        <p class="total" id="cartTotal"></p>
+        <p><input id="cname" placeholder="Tên khách hàng"></p>
+        <p><input id="cmail" type="email" placeholder="Email khách hàng"></p>
+        <button class="pri" id="btnOrder" onclick="checkout()">Đặt hàng</button>
+      </div>
+    </div>
+
+    <div id="tab-orders" class="card hide">
+      <h2>Đơn hàng</h2>
+      <div class="wrap"><table id="orders"></table></div>
+    </div>
+
+    <div id="tab-reports" class="hide">
+      <div class="card">
+        <h2>Báo cáo theo đơn hàng</h2>
+        <div class="wrap"><table id="rOrders"></table></div>
+      </div>
+      <div class="card">
+        <h2>Báo cáo theo sản phẩm</h2>
+        <div class="wrap"><table id="rProducts"></table></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const AUTH_URL = 'http://localhost:3000';
+const SALES_URL = 'http://localhost:3004/sales';
+let token = sessionStorage.getItem('token') || '';
+let products = [];
+let cart = {}; // { productId: quantity }
+
+const $ = (id) => document.getElementById(id);
+const money = (v) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+
+function flash(text, ok = true) {
+  $('msg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${esc(text)}</div>`;
+}
+
+// Gọi API của Sales Service, tự gửi kèm token
+async function api(method, path, body) {
+  const res = await fetch(SALES_URL + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { logout(); throw new Error('Phiên đăng nhập hết hạn, hãy đăng nhập lại'); }
+  if (!res.ok) throw new Error([].concat(data.message || 'Lỗi ' + res.status).join('; '));
+  return data;
+}
+
+// ---- Đăng nhập
+async function login() {
+  try {
+    const res = await fetch(AUTH_URL + '/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userName: $('u').value, password: btoa($('p').value) }), // mật khẩu mã hoá base64 như BTH2
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message);
+    token = data.accessToken;
+    sessionStorage.setItem('token', token);
+    start();
+  } catch (e) {
+    $('loginMsg').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`;
+  }
+}
+function logout() {
+  token = ''; sessionStorage.removeItem('token');
+  $('app').classList.add('hide'); $('login').classList.remove('hide'); $('who').innerHTML = '';
+}
+function start() {
+  $('login').classList.add('hide'); $('app').classList.remove('hide');
+  $('who').innerHTML = '<button onclick="logout()">Đăng xuất</button>';
+  loadProducts();
+}
+
+// ---- Sản phẩm
+async function loadProducts() {
+  try { products = await api('GET', '/products'); }
+  catch (e) { return flash(e.message, false); }
+  $('products').innerHTML =
+    '<tr><th>Tên</th><th class="n">Giá</th><th class="n">Còn</th><th class="n">Số lượng</th><th></th></tr>' +
+    products.map((p) => `<tr>
+      <td>${esc(p.name)}<div class="muted">${esc(p.description)}</div></td>
+      <td class="n">${money(p.price)}</td>
+      <td class="n">${p.quantity}</td>
+      <td class="n"><input class="q" id="q${p.id}" type="number" min="1" max="${p.quantity}" value="1"></td>
+      <td><button onclick="addCart(${p.id})" ${p.quantity < 1 ? 'disabled' : ''}>Thêm</button></td>
+    </tr>`).join('');
+  renderCart();
+}
+
+// ---- Giỏ hàng
+function addCart(id) {
+  const p = products.find((x) => x.id === id);
+  const qty = parseInt($('q' + id).value, 10);
+  if (!qty || qty < 1) return flash('Số lượng phải từ 1 trở lên', false);
+  if ((cart[id] || 0) + qty > p.quantity) return flash(`"${p.name}" chỉ còn ${p.quantity}`, false);
+  cart[id] = (cart[id] || 0) + qty;
+  $('msg').innerHTML = '';
+  renderCart();
+}
+function removeCart(id) { delete cart[id]; renderCart(); }
+function renderCart() {
+  const ids = Object.keys(cart).filter((id) => products.some((p) => p.id == id));
+  if (!ids.length) { $('cart').textContent = 'Chưa có sản phẩm'; $('cartTotal').textContent = ''; return; }
+  let total = 0;
+  $('cart').innerHTML = '<table>' + ids.map((id) => {
+    const p = products.find((x) => x.id == id);
+    const sub = p.price * cart[id]; total += sub;
+    return `<tr><td>${esc(p.name)} × ${cart[id]}</td><td class="n">${money(sub)}</td>
+            <td><button onclick="removeCart(${id})">✕</button></td></tr>`;
+  }).join('') + '</table>';
+  $('cartTotal').textContent = 'Tổng: ' + money(total);
+}
+
+// ---- Đặt hàng
+async function checkout() {
+  const items = Object.entries(cart).map(([id, q]) => ({ product_id: Number(id), quantity: q }));
+  if (!items.length) return flash('Giỏ hàng trống', false);
+  if (!$('cname').value.trim() || !$('cmail').value.trim()) return flash('Hãy nhập tên và email khách hàng', false);
+  $('btnOrder').disabled = true;
+  try {
+    const order = await api('POST', '/checkout', {
+      customer_name: $('cname').value.trim(),
+      customer_email: $('cmail').value.trim(),
+      items,
+    });
+    flash(`Đặt hàng thành công! Mã đơn #${order.id}, tổng ${money(order.totalAmount)}, trạng thái: ${order.status}`);
+    cart = {};
+    await loadProducts();
+  } catch (e) {
+    flash(e.message, false);
+  } finally {
+    $('btnOrder').disabled = false;
+  }
+}
+
+// ---- Chuyển tab
+function showTab(name) {
+  document.querySelectorAll('nav button').forEach((b) =>
+    b.classList.toggle('active', b.dataset.tab === name));
+  ['shop', 'orders', 'reports'].forEach((t) =>
+    $('tab-' + t).classList.toggle('hide', t !== name));
+  $('msg').innerHTML = '';
+  if (name === 'shop') loadProducts();
+  if (name === 'orders') loadOrders();
+  if (name === 'reports') loadReports();
+}
+
+// ---- Tab Đơn hàng
+async function loadOrders() {
+  try {
+    const [orders, reports] = await Promise.all([
+      api('GET', '/orders'),
+      api('GET', '/reports/orders'),
+    ]);
+    const reported = new Set(reports.map((r) => Number(r.order_id)));
+    $('orders').innerHTML =
+      '<tr><th>Mã</th><th>Khách hàng</th><th>Sản phẩm</th><th class="n">Tổng tiền</th><th>Trạng thái</th><th></th></tr>' +
+      orders.slice().reverse().map((o) => `<tr>
+        <td>#${o.id}</td>
+        <td>${esc(o.customerName)}<div class="muted">${esc(o.customerEmail)}</div></td>
+        <td>${(o.items || []).map((i) => `${esc(i.productName)} × ${i.quantity}`).join('<br>')}</td>
+        <td class="n">${money(o.totalAmount)}</td>
+        <td><span class="tag ${o.status}">${o.status}</span></td>
+        <td>
+          ${o.status === 'pending' ? `<button class="pri" onclick="completeOrder(${o.id})">Xác nhận đã thanh toán &amp; giao</button>` : ''}
+          ${o.status === 'completed' && !reported.has(o.id) ? `<button onclick="makeReport(${o.id})">Tạo báo cáo</button>` : ''}
+          ${reported.has(o.id) ? '<span class="muted">Đã có báo cáo</span>' : ''}
+        </td></tr>`).join('');
+  } catch (e) { flash(e.message, false); }
+}
+async function completeOrder(id) {
+  try {
+    await api('PUT', `/orders/${id}/status`, { status: 'completed' });
+    flash(`Đơn #${id} đã chuyển sang completed`);
+    loadOrders();
+  } catch (e) { flash(e.message, false); }
+}
+async function makeReport(id) {
+  try {
+    await api('POST', `/orders/${id}/report`);
+    flash(`Đã tạo báo cáo cho đơn #${id}`);
+    loadOrders();
+  } catch (e) { flash(e.message, false); }
+}
+
+// ---- Tab Thống kê
+async function loadReports() {
+  try {
+    const [ro, rp] = await Promise.all([
+      api('GET', '/reports/orders'),
+      api('GET', '/reports/products'),
+    ]);
+    const names = Object.fromEntries(products.map((p) => [p.id, p.name]));
+    const sum = (arr, k) => arr.reduce((s, r) => s + Number(r[k]), 0);
+
+    $('rOrders').innerHTML =
+      '<tr><th>Báo cáo</th><th>Đơn hàng</th><th class="n">Doanh thu</th><th class="n">Chi phí</th><th class="n">Lợi nhuận</th></tr>' +
+      ro.map((r) => `<tr><td>#${r.id}</td><td>#${r.order_id}</td>
+        <td class="n">${money(r.total_revenue)}</td><td class="n">${money(r.total_cost)}</td>
+        <td class="n">${money(r.total_profit)}</td></tr>`).join('') +
+      `<tr><th colspan="2">Tổng</th><th class="n">${money(sum(ro, 'total_revenue'))}</th>
+        <th class="n">${money(sum(ro, 'total_cost'))}</th><th class="n">${money(sum(ro, 'total_profit'))}</th></tr>`;
+
+    $('rProducts').innerHTML =
+      '<tr><th>Báo cáo</th><th>Sản phẩm</th><th>Thuộc báo cáo đơn</th><th class="n">Đã bán</th><th class="n">Tồn kho</th><th class="n">Doanh thu</th><th class="n">Chi phí</th><th class="n">Lợi nhuận</th></tr>' +
+      rp.map((r) => `<tr><td>#${r.id}</td><td>${esc(names[r.product_id] || '#' + r.product_id)}</td>
+        <td>#${r.order_report_id}</td><td class="n">${r.total_sold}</td><td class="n">${r.stock_quantity}</td>
+        <td class="n">${money(r.revenue)}</td><td class="n">${money(r.cost)}</td><td class="n">${money(r.profit)}</td></tr>`).join('');
+  } catch (e) { flash(e.message, false); }
+}
+
+if (token) start();
+</script>
+</body>
+</html>
